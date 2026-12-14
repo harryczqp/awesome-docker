@@ -1,4 +1,4 @@
-# Runtime values are inserted by render-config.sh into /app/server.yaml.
+# Runtime values are inserted by render-config.sh into /app/data/server.yaml.
 signKey: ""
 debugMode: true # debug mode
 db:

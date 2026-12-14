@@ -10,6 +10,7 @@ services:
     volumes:
       - data:/var/lib/mysql
     environment:
+      - MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD}
       - TZ=${TZ:-Asia/Shanghai}
     command:
       --character-set-server=utf8mb4

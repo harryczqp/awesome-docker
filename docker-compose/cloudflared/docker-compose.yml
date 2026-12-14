@@ -3,7 +3,9 @@ services:
     image: cloudflare/cloudflared:latest
     container_name: cloudflared
     restart: unless-stopped
-    command: tunnel --no-autoupdate run
+    command: ["tunnel", "--no-autoupdate", "run", "--token", "${TUNNEL_TOKEN}"]
+    environment:
+      - TUNNEL_TOKEN=${TUNNEL_TOKEN}
     network_mode: host
     env_file:
       - /etc/configs/cloudflared/.env

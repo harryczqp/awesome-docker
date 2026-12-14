@@ -18,9 +18,11 @@ AUTH_USERS=admin:replace-with-a-strong-password
 AUTH_JWT_SECRET=replace-with-a-long-random-secret
 
 # 聚合代理访问已启用认证的 PanSou；密码必须与 AUTH_USERS 中 admin 的密码一致
+PANSOU_AUTH_USERNAME=admin
 PANSOU_AUTH_PASSWORD=replace-with-the-same-pansou-admin-password
 
 # PanCheck 使用已有 Base MySQL / Redis
+DATABASE_USER=root
 DATABASE_PASSWORD=replace-with-the-existing-mysql-root-password
 REDIS_PASSWORD=
 ADMIN_PASSWORD=replace-with-a-strong-admin-password

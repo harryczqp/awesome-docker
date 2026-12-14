@@ -28,7 +28,6 @@ services:
       POSTGRES_HOST: "host.containers.internal"
       POSTGRES_PORT: "5432"
       POSTGRES_DB: "firecrawl"
-      POSTGRES_USER: "admin"
       HARNESS_STARTUP_TIMEOUT_MS: "60000"
       ENV: "local"
       USE_DB_AUTHENTICATION: "false"
