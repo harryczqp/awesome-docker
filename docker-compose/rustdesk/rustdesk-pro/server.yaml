@@ -1,4 +1,5 @@
-signKey: "sercrethatmaycontainch@r$32chars" # this is the token signing key. change this before start server
+# Runtime values are inserted by render-config.sh into /app/server.yaml.
+signKey: ""
 debugMode: true # debug mode
 db:
   driver: "sqlite"
@@ -15,8 +16,8 @@ httpConfig:
 smtpConfig:
   host: "127.0.0.1"
   port: 1025
-  username: "test"
-  password: "test"
+  username: ""
+  password: ""
   encryption: "none" # none ssl/tls starttls
   from: "test@localhost.com"
 

@@ -5,9 +5,9 @@ services:
     image: docker.io/library/rabbitmq:3-management
     container_name: rabbitmq 
     network_mode: host
+    env_file:
+      - /etc/configs/rabbitmq/.env
     environment:
-      RABBITMQ_DEFAULT_USER: admin
-      RABBITMQ_DEFAULT_PASS: admin123
       RABBITMQ_DEFAULT_VHOST: /
     volumes:
       - data:/var/lib/rabbitmq

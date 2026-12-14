@@ -2,11 +2,12 @@ services:
   wg-easy:
     container_name: wg-easy
     image: ghcr.nju.edu.cn/wg-easy/wg-easy:${IMAGE_TAG:-latest}
+    env_file:
+      - /etc/configs/wg-easy/.env
     environment:
       - TZ=Asia/Shanghai
       - LANG=de
       - WG_HOST=ali.svc.ggit.cc
-      - PASSWORD_HASH=$$2a$$12$$FyV58ORLej6AxyTNWZcK5.naOFb1.wobT08xLxrS/agTKl4NhRfHW
       - PORT=51821
       - WG_PORT=21820
     ports:
