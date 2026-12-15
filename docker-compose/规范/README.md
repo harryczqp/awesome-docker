@@ -39,6 +39,7 @@ services:
 | `gemini-web2api-go` | `/etc/configs/gemini-web2api-go/.env` | `ADMIN_TOKEN` |
 | `moontv` | `/etc/configs/moontv/.env` | `USERNAME`, `PASSWORD` |
 | `moontvplus` | `/etc/configs/moontvplus/.env` | `USERNAME`, `PASSWORD` |
+| `pansou-pancheck` | `/etc/configs/pansou-pancheck/.env` | `AUTH_USERS`, `AUTH_JWT_SECRET`, `PANSOU_AUTH_USERNAME`, `PANSOU_AUTH_PASSWORD`, `DATABASE_USER`, `DATABASE_PASSWORD`, `REDIS_PASSWORD`, `ADMIN_PASSWORD` |
 | `next-chat` | `/etc/configs/next-chat/.env` | `CODE`, `OPENAI_API_KEY` |
 | `wg-easy` | `/etc/configs/wg-easy/.env` | `PASSWORD_HASH` |
 
@@ -56,7 +57,7 @@ env -u REDIS_PASSWORD docker compose --env-file /etc/configs/redis/.env up -d
 
 停止时使用相同的前缀和 `down`。如果目标宿主机使用独立 `docker-compose`、`podman compose` 或独立 `podman-compose`，替换命令并先确认实际 provider 支持 `--env-file`；始终保留 `env -u REDIS_PASSWORD` 和同一配置路径。不要把环境文件当 shell 脚本执行。
 
-`easytier/install.sh`、`easytier2/install.sh`、`easytier3/install.sh` 是依赖 Docker 和独立 `docker-compose` 的既有入口，分别读取 `/etc/configs/easytier/.env`、`.env2`、`.env3`。脚本仅在目标文件不存在时迁入旧的应用目录 `.env` 或引导创建，不覆盖已有配置；实际切换运行时应单独评估。
+`easytier/install.sh`、`easytier2/install.sh`、`easytier3/install.sh` 根据已安装的 Docker 或 Podman 及对应 Compose provider 选择运行命令的既有入口；多个选项可由操作者选择，分别读取 `/etc/configs/easytier/.env`、`.env2`、`.env3`。脚本仅在目标文件不存在时迁入旧的应用目录 `.env` 或引导创建，不覆盖已有配置；实际切换运行时应单独评估。
 
 ## 网络与基础服务
 

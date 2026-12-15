@@ -8,18 +8,34 @@ env_file="/etc/configs/easytier/.env2"
 
 echo "--- Easytier Docker 部署脚本 ---"
 
-# 检查 docker 和 docker-compose 是否安装
-if ! command -v docker &> /dev/null
-then
-    echo "错误: docker 未安装。请先安装 docker。"
+# 根据本机运行时及可用 provider 选择；多个选项时由操作者决定。
+declare -a providers=()
+if command -v docker >/dev/null 2>&1; then
+    if docker compose version >/dev/null 2>&1; then providers+=("docker compose"); fi
+    if command -v docker-compose >/dev/null 2>&1 && docker-compose version >/dev/null 2>&1; then providers+=("docker-compose"); fi
+fi
+if command -v podman >/dev/null 2>&1; then
+    if podman compose version >/dev/null 2>&1; then providers+=("podman compose"); fi
+    if command -v podman-compose >/dev/null 2>&1 && podman-compose version >/dev/null 2>&1; then providers+=("podman-compose"); fi
+fi
+if [ ${#providers[@]} -eq 0 ]; then
+    echo "错误: 未找到可用的容器运行时和 Compose provider。"
     exit 1
 fi
-
-if ! command -v docker-compose &> /dev/null
-then
-    echo "错误: docker-compose 未安装。请先安装 docker-compose。"
-    exit 1
+if [ ${#providers[@]} -eq 1 ]; then
+    choice=1
+else
+    echo "请选择与现有部署运行时匹配的 Compose provider："
+    for i in "${!providers[@]}"; do echo "$((i + 1))) ${providers[$i]}"; done
+    read -r -p "请输入编号: " choice
+    if [[ ! "$choice" =~ ^[1-9][0-9]*$ ]] || (( choice > ${#providers[@]} )); then
+        echo "错误: 无效的选择。"
+        exit 1
+    fi
 fi
+compose_name=${providers[$((choice - 1))]}
+read -r -a compose <<< "$compose_name"
+echo "使用 $compose_name。"
 
 # Compose 读取宿主机配置；保留已经存在的配置，不覆盖旧的本地文件。
 if [ ! -f "$env_file" ] && [ -f .env ]; then
@@ -28,9 +44,9 @@ if [ ! -f "$env_file" ] && [ -f .env ]; then
 fi
 if [ -f "$env_file" ]; then
     echo "使用已有环境文件 $env_file。"
-    docker-compose up -d
+    "${compose[@]}" up -d
     echo "Easytier 服务已在后台启动！"
-    echo "你可以使用 'docker-compose logs -f easytier2' 查看日志。"
+    echo "你可以使用 '$compose_name logs -f easytier2' 查看日志。"
     exit 0
 fi
 
@@ -112,9 +128,9 @@ write_env ET_PROXY_NETWORKS "$ET_PROXY_NETWORKS"
 echo "成功创建环境文件 $env_file。"
 
 # 使用 -f 参数指定你的 docker-compose 文件名
-echo "启动 docker-compose..."
-docker-compose up -d
+echo "启动 $compose_name..."
+"${compose[@]}" up -d
 
 echo ""
 echo "Easytier 服务已在后台启动！"
-echo "你可以使用 'docker-compose logs -f easytier2' 查看日志。"
+echo "你可以使用 '$compose_name logs -f easytier2' 查看日志。"

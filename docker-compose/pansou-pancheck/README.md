@@ -37,12 +37,13 @@ ADMIN_PASSWORD=replace-with-a-strong-admin-password
 
 ## 启动与验证
 
+按已有部署的运行时及安装的 provider 选择 `docker compose`、`docker-compose`、`podman compose` 或 `podman-compose`；先确认 provider 可用。以下以 Docker Compose 插件为例，Podman 宿主机应换成其实际 provider，并在启动、状态与日志命令中保持一致。
+
 ```bash
 cd /root/repos/awesome-docker/docker-compose/pansou-pancheck
-podman compose up -d
-podman compose ps
-podman logs -f pansou
-podman logs -f pancheck
+docker compose up -d
+docker compose ps
+docker compose logs -f pansou pancheck
 ```
 
 ```bash
