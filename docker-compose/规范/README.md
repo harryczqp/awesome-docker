@@ -40,12 +40,10 @@ services:
 | `moontv` | `/etc/configs/moontv/.env` | `USERNAME`, `PASSWORD` |
 | `moontvplus` | `/etc/configs/moontvplus/.env` | `USERNAME`, `PASSWORD` |
 | `next-chat` | `/etc/configs/next-chat/.env` | `CODE`, `OPENAI_API_KEY` |
-| `rustdesk/rustdesk-pro` | `/etc/configs/rustdesk-pro/.env` | `ADMIN_USER`, `ADMIN_PASS`, `RUSTDESK_SIGN_KEY`, `RUSTDESK_SMTP_USERNAME`, `RUSTDESK_SMTP_PASSWORD` |
 | `wg-easy` | `/etc/configs/wg-easy/.env` | `PASSWORD_HASH` |
 
 Firecrawl 的 `.env.sample` 是无密钥的变量示例；实际连接队列时由 `NUQ_RABBITMQ_URL` 提供完整连接地址，不由示例的 `RABBITMQ_USER` 和 `RABBITMQ_PASSWORD` 自动组合。其 PostgreSQL 用户及密码由环境文件提供；数据库及地址由 Compose 提供。CLI Proxy API 的管理密钥还需与其外部 `config.yaml` 一致。wg-easy 的哈希在 dotenv 单引号中按实际值存储，无需复制 Compose 原先用于转义的双美元符号。
 
-RustDesk Pro 的 `server.yaml` 是不含密钥的模板。启动时 `render-config.sh` 在 `/app/data/server.yaml` 已存在时保留其余设置并更新签名和 SMTP 字段，否则从模板生成，再执行镜像启动脚本。已有配置的 `smtpConfig` 为 `null`、空对象或缺失时，SMTP 其他字段取自模板；无法唯一定位所需字段时停止并保留原文件。仓库中的 Compose 没有挂载 `/app/data`，已检查的镜像也未声明卷，重建容器前应确认数据保存与备份；使用额外挂载时还需核对目标镜像和现有配置格式。管理员初始化仍由 `ADMIN_USER`、`ADMIN_PASS` 提供。
 
 MySQL、PostgreSQL 和 cloudflared 的启动、配置检查和停止命令须按宿主机实际 provider 加上对应的 `--env-file /etc/configs/<应用>/.env`，例如 `podman compose --env-file /etc/configs/mysql/.env up -d`；同名 shell 变量优先（包括显式空值），未设置时使用该文件。缺少字段时 Compose 按原有插值行为提供空值；不要输出完整解析结果。
 

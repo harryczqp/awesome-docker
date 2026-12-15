@@ -96,8 +96,6 @@ docker compose up -d
 
 | 服务 | 说明 | 镜像 |
 |------|------|------|
-| [rustdesk-api](./docker-compose/rustdesk/rustdesk-api) | RustDesk API 服务 | `rustdesk/rustdesk-server` |
-| [rustdesk-pro](./docker-compose/rustdesk/rustdesk-pro) | RustDesk Pro 服务端 | `rustdesk/rustdesk-server` |
 
 ### 基础服务
 
