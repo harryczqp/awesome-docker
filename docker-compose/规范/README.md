@@ -48,6 +48,23 @@ Firecrawl 的 `.env.sample` 是无密钥的变量示例；实际连接队列时�
 
 MySQL、PostgreSQL 和 cloudflared 的启动、配置检查和停止命令须按宿主机实际 provider 加上对应的 `--env-file /etc/configs/<应用>/.env`，例如 `podman compose --env-file /etc/configs/mysql/.env up -d`；同名 shell 变量优先（包括显式空值），未设置时使用该文件。缺少字段时 Compose 按原有插值行为提供空值；不要输出完整解析结果。
 
+以下示例分别在相应应用目录运行；`config` 输出重定向以免泄露配置。以下 shell 前缀屏蔽与文件重名的变量；`TZ` 是可选时区，Compose 默认 `Asia/Shanghai`。
+
+```sh
+# base/mysql
+env -u MYSQL_ROOT_PASSWORD docker compose --env-file /etc/configs/mysql/.env config >/dev/null
+env -u MYSQL_ROOT_PASSWORD docker compose --env-file /etc/configs/mysql/.env up -d
+env -u MYSQL_ROOT_PASSWORD docker compose --env-file /etc/configs/mysql/.env down
+# base/postgres
+env -u POSTGRES_USER -u POSTGRES_PASSWORD -u POSTGRES_DB docker compose --env-file /etc/configs/postgres/.env config >/dev/null
+env -u POSTGRES_USER -u POSTGRES_PASSWORD -u POSTGRES_DB docker compose --env-file /etc/configs/postgres/.env up -d
+env -u POSTGRES_USER -u POSTGRES_PASSWORD -u POSTGRES_DB docker compose --env-file /etc/configs/postgres/.env down
+# cloudflared
+env -u TUNNEL_TOKEN docker compose --env-file /etc/configs/cloudflared/.env config >/dev/null
+env -u TUNNEL_TOKEN docker compose --env-file /etc/configs/cloudflared/.env up -d
+env -u TUNNEL_TOKEN docker compose --env-file /etc/configs/cloudflared/.env down
+```
+
 MySQL、PostgreSQL、Redis 和 cloudflared 继续分别从 `/etc/configs/mysql/.env`、`/etc/configs/postgres/.env`、`/etc/configs/redis/.env` 和 `/etc/configs/cloudflared/.env` 读取容器变量。MySQL 健康检查在容器内读取 `MYSQL_ROOT_PASSWORD`。Redis 原有命令参数和 `REDISCLI_AUTH` 使用 Compose 插值，启动和停止时必须显式加载同一环境文件，并屏蔽 shell 中同名变量的优先覆盖，例如在 `base/redis` 目录使用：
 
 ```sh
@@ -57,7 +74,19 @@ env -u REDIS_PASSWORD docker compose --env-file /etc/configs/redis/.env up -d
 
 停止时使用相同的前缀和 `down`。如果目标宿主机使用独立 `docker-compose`、`podman compose` 或独立 `podman-compose`，替换命令并先确认实际 provider 支持 `--env-file`；始终保留 `env -u REDIS_PASSWORD` 和同一配置路径。不要把环境文件当 shell 脚本执行。
 
-`easytier/install.sh`、`easytier2/install.sh`、`easytier3/install.sh` 根据已安装的 Docker 或 Podman 及对应 Compose provider 选择运行命令的既有入口；多个选项可由操作者选择，分别读取 `/etc/configs/easytier/.env`、`.env2`、`.env3`。脚本仅在目标文件不存在时迁入旧的应用目录 `.env` 或引导创建，不覆盖已有配置；实际切换运行时应单独评估。
+`easytier/install.sh` 保留原有入口。`easytier2` 和 `easytier3` 使用各自目录的 `env.template`，分别初始化 `/etc/configs/easytier/.env2` 和 `/etc/configs/easytier/.env3`；已有文件不要覆盖，保留各实例的网络和地址配置。先创建目录并以权限 600 安装模板，填好配置后在对应应用目录执行所选 provider 的命令（以下为 Docker Compose 示例；Podman 宿主机使用其实际 provider）：
+
+```sh
+# 在 easytier2 目录；如目标已存在，跳过 install 并核对现有值
+sudo mkdir -p /etc/configs/easytier
+sudo install -m 600 env.template /etc/configs/easytier/.env2
+# 编辑 /etc/configs/easytier/.env2 后：
+docker compose config >/dev/null
+docker compose up -d
+# 停止：docker compose down
+```
+
+在 `easytier3` 目录使用相同命令，将目标改为 `/etc/configs/easytier/.env3`。这些文件通过 Compose 的 `env_file` 注入容器，不需要用于插值的 `--env-file`。不要在同一网络中重复使用实例 IPv4；启动前确认对应网络、端口和持久卷。
 
 ## 网络与基础服务
 
