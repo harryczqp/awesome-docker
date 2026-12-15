@@ -32,9 +32,10 @@ services:
       # - ./data:/data
       # - ./cookie.txt:/app/cookie.txt:ro         # 可选：启动时把这个文件导入 Cookie 池
 
+    env_file:
+      - /etc/configs/gemini-web2api-go/.env
     environment:
       # 面板登录 token。留空 = 面板不鉴权，只有在绑定 127.0.0.1 时才可接受。
-      ADMIN_TOKEN: admin
       # 可选：锁定 /v1/* 的 API key，设了之后面板改不了。
       # 不设则首次启动自动生成，在面板里轮换。
       # API_KEY: "sk-gemini-your-key"

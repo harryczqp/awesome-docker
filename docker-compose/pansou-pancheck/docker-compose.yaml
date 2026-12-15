@@ -47,7 +47,6 @@ services:
       AUTH_ENABLED: "true"
       AUTH_TOKEN_EXPIRY: "24"
       PANSOU_AUTH_ENABLED: "true"
-      PANSOU_AUTH_USERNAME: "admin"
       SEARCH_API_URL: "http://pansou:8888"
       CHECK_API_URL: "http://pancheck:6080/api/v1/links/check"
     env_file:
@@ -84,7 +83,6 @@ services:
       DATABASE_TYPE: "mysql"
       DATABASE_HOST: "host.containers.internal"
       DATABASE_PORT: "3306"
-      DATABASE_USER: "root"
       DATABASE_DATABASE: "pancheck"
       DATABASE_CHARSET: "utf8mb4"
       CHECKER_DEFAULT_CONCURRENCY: "3"

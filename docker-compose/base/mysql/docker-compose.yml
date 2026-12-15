@@ -17,7 +17,7 @@ services:
       --collation-server=utf8mb4_general_ci
       --max_connections=300
     healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h localhost -uroot -p${MYSQL_ROOT_PASSWORD}"]
+      test: ["CMD-SHELL", 'mysqladmin ping -h localhost -uroot -p"$$MYSQL_ROOT_PASSWORD"']
       interval: 10s
       timeout: 5s
       retries: 5

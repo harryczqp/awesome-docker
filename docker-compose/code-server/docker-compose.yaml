@@ -6,10 +6,11 @@ services:
     image: codercom/code-server
     restart: unless-stopped
     container_name: code-server
+    env_file:
+      - /etc/configs/code-server/.env
     environment:
       - TZ=Asia/Shanghai
       - DOCKER_USER=$USER
-      - PASSWORD=123456
     volumes:
       # - "./workdir:/home/coder/workdir"
       # - "$PWD/../:/docker-compose-file"

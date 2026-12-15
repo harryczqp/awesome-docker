@@ -5,9 +5,9 @@ services:
     restart: unless-stopped
     # ports:
     #   - '3000:3000'
+    env_file:
+      - /etc/configs/moontv/.env
     environment:
-      - USERNAME=admin
-      - PASSWORD=admin
       - NEXT_PUBLIC_STORAGE_TYPE=kvrocks
       - KVROCKS_URL=redis://10.8.8.3:6666
     # networks:

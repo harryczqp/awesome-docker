@@ -15,6 +15,8 @@ services:
         hard: 65535
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    env_file:
+      - /etc/configs/firecrawl/.env
     environment:
       HOST: "0.0.0.0"
       PORT: "3002"
@@ -26,9 +28,6 @@ services:
       POSTGRES_HOST: "host.containers.internal"
       POSTGRES_PORT: "5432"
       POSTGRES_DB: "firecrawl"
-      POSTGRES_USER: "admin"
-      POSTGRES_PASSWORD: "admin"
-      NUQ_RABBITMQ_URL: "amqp://admin:admin123@host.containers.internal:5672"
       HARNESS_STARTUP_TIMEOUT_MS: "60000"
       ENV: "local"
       USE_DB_AUTHENTICATION: "false"
@@ -36,15 +35,9 @@ services:
       CRAWL_CONCURRENT_REQUESTS: "10"
       MAX_CONCURRENT_JOBS: "5"
       BROWSER_POOL_SIZE: "5"
-      BULL_AUTH_KEY: "CHANGEME"
       LOGGING_LEVEL: "info"
       BLOCK_MEDIA: "false"
       ALLOW_LOCAL_WEBHOOKS: "false"
-      POSTGRES_USER: "admin"
-      POSTGRES_PASSWORD: "123654789"
-      POSTGRES_DB: "firecrawl"
-      POSTGRES_HOST: "host.containers.internal"
-      POSTGRES_PORT: "5432"
     depends_on:
       - playwright-service
     ports:

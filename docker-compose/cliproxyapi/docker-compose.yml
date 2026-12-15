@@ -39,13 +39,13 @@ services:
       - cli-proxy-api
     ports:
       - "8318:8080"
+    env_file:
+      - /etc/configs/cli-proxy-api/.env
     environment:
       TZ: Asia/Shanghai # 设置容器时区，日志时间会按该时区显示。
       CPA_BASE_URL: http://cli-proxy-api:8317
-      CPA_MANAGEMENT_KEY: admin
       REDIS_QUEUE_ADDR: cli-proxy-api:8317
       AUTH_ENABLED: 1
-      LOGIN_PASSWORD: admin
     volumes:
       - /etc/configs/cli-proxy-api/keeper:/data
     networks:

@@ -96,8 +96,6 @@ docker compose up -d
 
 | Service | Description | Image |
 |---------|-------------|-------|
-| [rustdesk-api](./docker-compose/rustdesk/rustdesk-api) | RustDesk API server | `rustdesk/rustdesk-server` |
-| [rustdesk-pro](./docker-compose/rustdesk/rustdesk-pro) | RustDesk Pro server | `rustdesk/rustdesk-server` |
 
 ### Base Infrastructure
 
