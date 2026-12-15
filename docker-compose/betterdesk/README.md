@@ -14,7 +14,7 @@
 
 - 保留服务器 `id_ed25519` 和 `id_ed25519.pub`。
 - 完整迁移设备 ID、UUID、设备公钥；客户端也保留原有配置和身份文件，不重装或重置 ID。
-- 客户端原来的 ID / 中继服务器地址继续指向新服务。本备份的 systemd 配置使用 `101.132.103.49:21117`；`.env.example` 沿用它，但上线前需确认地址仍有效。换服务器时转移原 IP 或切换原域名解析；客户端直接配置旧 IP 时，仅改 DNS 无效。
+- 客户端原来的 ID / 中继服务器地址继续指向新服务。本备份的 systemd 配置使用 `101.132.103.49:21117`；历史迁移示例 `backup/.env.example` 沿用它，但上线前需确认地址仍有效。换服务器时转移原 IP 或切换原域名解析；客户端直接配置旧 IP 时，仅改 DNS 无效。
 
 这保证的是服务器端身份数据不丢失；实际客户端重连、远控和中继仍需切换后验收。旧开源服务里的 IP 不是可靠的机器身份。机器名称等信息取决于旧 `info` 和客户端后续上报，迁移不会凭空补全。
 
@@ -28,7 +28,8 @@
 
 ```text
 docker-compose.yaml
-.env.example              # 配置模板，复制到 /etc/configs/betterdesk/.env
+env.template              # 运行时配置模板，复制到 /etc/configs/betterdesk/.env
+backup/.env.example       # 已跟踪的历史迁移示例，不是本次本地原值备份
 prepare-migration.py
 rustdesk/                 # 原始离线副本；不挂载、不改写、不提交 Git
 data/                     # 一次性转换输出；禁止覆盖已有目录
@@ -49,8 +50,8 @@ Python 3 标准库即可运行脚本。官方这一版本仅发布 Linux amd64 �
    ```bash
    cd docker-compose/betterdesk
    sudo install -d -m 700 /etc/configs/betterdesk
-   sudo install -m 600 .env.example /etc/configs/betterdesk/.env
-   # 编辑 /etc/configs/betterdesk/.env：确认 RELAY_SERVERS，设置相同的强密码到 INIT_ADMIN_PASS 与 DEFAULT_ADMIN_PASSWORD。
+   sudo install -m 600 env.template /etc/configs/betterdesk/.env
+   # 编辑 /etc/configs/betterdesk/.env：填写 RELAY_SERVERS，设置相同的强密码到 INIT_ADMIN_PASS 与 DEFAULT_ADMIN_PASSWORD；可选用户名需两项一致。
    podman compose config >/dev/null
    podman compose pull
    ```
