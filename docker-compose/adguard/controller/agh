@@ -1,0 +1,457 @@
+#!/usr/bin/env python3
+"""Deploy AdGuard Home and manage expiring DNS leases on OpenWrt."""
+import argparse
+import ctypes
+import fcntl
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import sys
+import time
+
+HERE = Path(__file__).resolve().parent
+import yaml
+
+ENV_FILE = Path(os.environ.get('AGH_ENV_FILE', HERE.parent / '.env'))
+
+
+def load_env(path):
+    if not path.is_file():
+        return
+    for raw in path.read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith('#') or '=' not in line:
+            continue
+        key, value = line.split('=', 1)
+        key = key.strip()
+        value = value.strip()
+        if value[:1] in ('"', "'") and value[-1:] == value[:1]:
+            value = value[1:-1]
+        os.environ.setdefault(key, value)
+
+
+load_env(ENV_FILE)
+sys.dont_write_bytecode = True
+from lease import check, control, remote, renew, revoke, routes, status
+
+DATA = Path.home() / '.local/share/agh-lease'
+CONFIG = DATA / 'clients.json'
+UNITS = Path.home() / '.config/systemd/user'
+SERVICE = 'agh-lease.service'
+VOLUME = os.environ.get('AGH_VOLUME', 'adguard_data')
+DOH = [value.strip() for value in os.environ.get('AGH_UPSTREAM_DOH', '').split(',') if value.strip()]
+BOOTSTRAP_DOH = [value.strip() for value in os.environ.get('AGH_BOOTSTRAP_DOH', ','.join(DOH)).split(',') if value.strip()]
+DNS_PORT = int(os.environ.get('AGH_DNS_PORT', '1053'))
+HTTP_PORT = int(os.environ.get('AGH_HTTP_PORT', '13001'))
+HAGEZI = 'https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/'
+FILTERS = [
+    {'id': 1, 'enabled': True, 'name': 'AdGuard DNS filter',
+     'url': 'https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt'},
+    {'id': 11, 'enabled': True, 'name': 'HaGeZi Multi NORMAL', 'url': HAGEZI + 'multi.txt'},
+    {'id': 12, 'enabled': True, 'name': 'HaGeZi TIF Full', 'url': HAGEZI + 'tif.txt'},
+]
+
+
+def save(path, content):
+    temporary = path.with_suffix(path.suffix + '.new')
+    temporary.write_text(content)
+    temporary.replace(path)
+
+
+def run(*args):
+    subprocess.run(args, check=True, cwd=HERE)
+
+
+def systemctl(*args):
+    run('systemctl', '--user', *args)
+
+
+def compose(*args):
+    return subprocess.run(['sudo', 'podman-compose', '-f', 'docker-compose.yaml', *args],
+                          cwd=HERE.parent, check=True, text=True, stdout=subprocess.PIPE).stdout
+
+
+def config_path():
+    mount = subprocess.check_output(['sudo', 'podman', 'volume', 'inspect', VOLUME,
+                                     '--format', '{{.Mountpoint}}'], text=True).strip()
+    if not mount.startswith('/'):
+        raise ValueError(f'无法定位数据卷 {VOLUME}')
+    return Path(mount) / 'AdGuardHome.yaml'
+
+
+def write_conf(path, content):
+    temporary = path.with_suffix('.yaml.new')
+    subprocess.run(['sudo', 'install', '-m', '600', '/dev/stdin', temporary],
+                   input=content, text=True, check=True)
+    run('sudo', 'mv', temporary, path)
+
+
+def admin_hash(password):
+    lib = ctypes.CDLL('libcrypt.so.1')
+    lib.crypt_gensalt.restype = lib.crypt.restype = ctypes.c_char_p
+    salt = lib.crypt_gensalt(b'$2b$', 12, os.urandom(16), 16)
+    hashed = lib.crypt(password.encode(), salt) if salt else None
+    if not hashed or not hashed.startswith(b'$2b$'):
+        raise ValueError('libcrypt 需要支持 bcrypt')
+    return hashed.decode()
+
+
+def env_bool(value):
+    return value.strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def env_value(key, suffix, required=True):
+    value = os.environ.get(f'AGH_CLIENT_{key}_{suffix}', '').strip()
+    if required and not value:
+        raise ValueError(f'环境变量 AGH_CLIENT_{key}_{suffix} 不能为空')
+    return value
+
+
+def configured_clients():
+    names = [value.strip() for value in os.environ.get('AGH_CLIENTS', '').split(',') if value.strip()]
+    if not names:
+        return None
+    clients = {}
+    for name in names:
+        if not re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}', name):
+            raise ValueError(f'无效客户端名称 {name}')
+        key = name.upper().replace('-', '_').replace('.', '_')
+        hostname = env_value(key, 'HOSTNAME')
+        source = ipaddress.ip_address(env_value(key, 'SOURCE'))
+        target = ipaddress.ip_address(env_value(key, 'TARGET'))
+        if source.version != 4 or target.version != 4:
+            raise ValueError(f'{name} 的 SOURCE 和 TARGET 必须是 IPv4')
+        target6 = env_value(key, 'TARGET6', required=False)
+        source6 = env_value(key, 'SOURCE6', required=False)
+        if bool(target6) != bool(source6):
+            raise ValueError(f'{name} 必须同时设置 TARGET6 和 SOURCE6')
+        if target6:
+            target6 = str(ipaddress.IPv6Address(target6))
+            source6 = str(ipaddress.IPv6Address(source6))
+        upstream = [str(ipaddress.ip_address(value.strip())) for value in
+                    env_value(key, 'UPSTREAMS', required=False).split(',') if value.strip()]
+        wan_dns = env_bool(env_value(key, 'WAN_DNS', required=False))
+        if not upstream and not wan_dns:
+            raise ValueError(f'{name} 至少需要 UPSTREAMS 或 WAN_DNS')
+        protocol = env_value(key, 'PROTOCOL', required=False) or 'tcp'
+        if protocol not in ('tcp', 'udp', 'both'):
+            raise ValueError(f'{name} 的 PROTOCOL 必须是 tcp、udp 或 both')
+        client = dict(hostname=hostname, source=str(source), target=str(target), upstream=sorted(set(upstream)),
+                      protocol=protocol, enabled=env_bool(env_value(key, 'ENABLED', required=False) or 'true'))
+        if wan_dns:
+            client['wan_dns'] = True
+        if target6:
+            client['target6'] = target6
+            client['source6'] = source6
+        clients[name] = client
+    return clients
+
+
+def apply_env_clients(cfg):
+    clients = configured_clients()
+    if clients is None:
+        return cfg
+    cfg = dict(cfg)
+    cfg['clients'] = clients
+    return cfg
+
+
+def initialize(address):
+    run('sudo', 'podman', 'volume', 'create', '--ignore',
+        '--label', 'io.podman.compose.project=adguard',
+        '--label', 'com.docker.compose.project=adguard', VOLUME)
+    path = config_path()
+    if subprocess.run(['sudo', 'test', '-s', path]).returncode == 0:
+        if not CONFIG.exists():
+            save(CONFIG, json.dumps({'address': address, 'clients': configured_clients() or {}}, indent=2) + '\n')
+        return
+    if CONFIG.exists() or subprocess.run(['sudo', 'test', '-e', path.parent / 'data']).returncode == 0:
+        raise ValueError(f'检测到旧数据，请先恢复 {path}')
+    if not address:
+        raise ValueError('首次部署请设置 AGH_ADDRESS 或指定 --address')
+    admin_user = os.environ.get('AGH_ADMIN_USERNAME', 'admin')
+    admin_password = os.environ.get('AGH_ADMIN_PASSWORD', '')
+    if not admin_password:
+        raise ValueError('首次部署请设置 AGH_ADMIN_PASSWORD')
+    if not DOH or not BOOTSTRAP_DOH:
+        raise ValueError('首次部署请设置 AGH_UPSTREAM_DOH 和 AGH_BOOTSTRAP_DOH')
+    clients = configured_clients() or {}
+    sources, targets = addresses(clients)
+    bind_hosts = ['127.0.0.1', address] + sorted(targets)
+    allowed_clients = ['127.0.0.1', address] + sorted(sources | targets)
+    initial = {
+        'schema_version': 35,
+        'http': {'address': f'{address}:{HTTP_PORT}'},
+        'users': [{'name': admin_user, 'password': admin_hash(admin_password)}],
+        'language': 'zh-cn',
+        'dns': {
+            'bind_hosts': bind_hosts, 'port': DNS_PORT,
+            'allowed_clients': allowed_clients,
+            'upstream_dns': DOH, 'bootstrap_dns': BOOTSTRAP_DOH, 'fallback_dns': [],
+            'upstream_mode': 'load_balance', 'enable_dnssec': True,
+            'edns_client_subnet': {'enabled': False},
+            'cache_enabled': True, 'cache_size': 32 * 1024 * 1024,
+            'cache_ttl_min': 0, 'cache_ttl_max': 0, 'cache_optimistic': False,
+            'use_private_ptr_resolvers': False, 'ratelimit': 200,
+        },
+        'filters': FILTERS,
+        'filtering': {'filters_update_interval': 8, 'blocked_response_ttl': 60},
+        'user_rules': ['||health.agh.home.arpa^$dnsrewrite=NOERROR;A;192.0.2.123'],
+        'querylog': {'interval': '168h', 'ignored': ['health.agh.home.arpa'], 'ignored_enabled': True},
+        'dhcp': {'enabled': False},
+    }
+    save(CONFIG, json.dumps({'address': address, 'clients': clients}, indent=2) + '\n')
+    try:
+        write_conf(path, yaml.safe_dump(initial, sort_keys=False))
+    except BaseException:
+        CONFIG.unlink()
+        raise
+
+
+def deploy(args):
+    service = yaml.safe_load(compose('config'))['services']['adguard']
+    existing = subprocess.run(['sudo', 'podman', 'container', 'exists', 'adguard'], check=False)
+    if existing.returncode not in (0, 1):
+        existing.check_returncode()
+    if existing.returncode == 0:
+        project = subprocess.check_output(['sudo', 'podman', 'inspect', 'adguard', '--format',
+                                           '{{index .Config.Labels "io.podman.compose.project"}}'], text=True)
+        if project.strip() != 'adguard':
+            raise ValueError('已有其他项目占用容器名 adguard')
+    address = args.address or os.environ.get('AGH_ADDRESS')
+    initialize(address)
+    previous_cfg = json.loads(CONFIG.read_text())
+    cfg = previous_cfg
+    cfg = apply_env_clients(cfg)
+    if address and address != cfg['address']:
+        raise ValueError('地址与已部署配置不符，请先核对 clients.json 和 AdGuardHome.yaml')
+    if subprocess.run(['sudo', 'podman', 'image', 'exists', service['image']]).returncode:
+        run('sudo', 'podman', 'pull', service['image'])
+    if existing.returncode == 0:
+        running = subprocess.run(['systemctl', '--user', 'is-active', '--quiet', SERVICE]).returncode == 0
+        if running:
+            systemctl('stop', SERVICE)
+        try:
+            previous_clients = previous_cfg['clients']
+            old_sources, old_targets = addresses(previous_clients)
+            if previous_clients != cfg['clients'] and addresses(previous_clients) != addresses(cfg['clients']):
+                withdraw(previous_clients)
+                update_access(cfg, old_sources, old_targets, argparse.Namespace(action='add', name=''))
+            rebuild(cfg)
+        finally:
+            if running:
+                systemctl('start', SERVICE)
+    else:
+        compose('up', '-d')
+    run('sudo', 'podman', 'container', 'exists', 'adguard')
+    wait_for_dns(cfg['address'])
+    save(CONFIG, json.dumps(cfg, indent=2) + '\n')
+    install_controller()
+    print(f"管理面板 http://{cfg['address']}:{HTTP_PORT}")
+
+
+def rebuild(cfg):
+    # Let routers use their native DNS while Compose replaces the container.
+    withdraw(cfg['clients'])
+    compose('up', '-d', '--force-recreate')
+
+
+def withdraw(clients):
+    for name, client in clients.items():
+        if client['enabled']:
+            try:
+                revoke(name)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                print(f'{name} 等待原租约过期。{error}', file=sys.stderr)
+
+
+def install_controller():
+    UNITS.mkdir(parents=True, exist_ok=True)
+    save(UNITS / SERVICE, f'''[Unit]
+Description=OpenWrt DNS lease controller
+StartLimitIntervalSec=0
+[Service]
+ExecStart=/usr/bin/python3 -u "{HERE}/agh" run
+Restart=always
+RestartSec=5
+UMask=0077
+[Install]
+WantedBy=default.target
+''')
+    systemctl('daemon-reload')
+    systemctl('enable', SERVICE)
+    systemctl('restart', SERVICE)
+
+
+def wait_for_dns(address):
+    deadline = time.monotonic() + 35
+    while time.monotonic() < deadline:
+        if check(address):
+            return
+        time.sleep(1)
+    raise ValueError('AdGuard 探测失败，请查看 sudo podman logs adguard')
+
+
+def addresses(clients):
+    paths = [route for client in clients.values() for route in routes(client)]
+    return {source for _, _, source in paths}, {target for _, target, _ in paths}
+
+
+def update_access(cfg, previous, old_targets, args):
+    # Only remove addresses previously managed by this deployment.
+    path = config_path()
+    compose('stop', 'adguard')
+    original = None
+    try:
+        original = subprocess.check_output(['sudo', 'cat', path], text=True)
+        conf = yaml.safe_load(original)
+        allowed = conf['dns']['allowed_clients']
+        sources, targets = addresses(cfg['clients'])
+        targets.update(['127.0.0.1', cfg['address']])
+        managed = sources | targets
+        allowed = [ip for ip in allowed if ip not in (previous | old_targets) or ip in managed]
+        conf['dns']['allowed_clients'] = allowed + sorted(managed - set(allowed))
+        binds = [ip for ip in conf['dns']['bind_hosts'] if ip not in old_targets or ip in targets]
+        conf['dns']['bind_hosts'] = binds + sorted(targets - set(binds))
+        write_conf(path, yaml.safe_dump(conf, sort_keys=False, allow_unicode=True))
+        compose('start', 'adguard')
+        wait_for_dns(cfg['address'])
+        if args.action == 'add' and args.name:
+            client = cfg['clients'][args.name]
+            renew(args.name, client, False)
+        save(CONFIG, json.dumps(cfg, indent=2) + '\n')
+    except BaseException:
+        if original:
+            compose('stop', 'adguard')
+            write_conf(path, original)
+        compose('start', 'adguard')
+        raise
+
+
+def route_source(name, target):
+    address = ipaddress.ip_address(target)
+    family = socket.AF_INET6 if address.version == 6 else socket.AF_INET
+    with socket.socket(family) as sock:
+        sock.bind((target, 0))
+    route = remote(name, f'ip -{address.version} route get {target}')
+    match = re.search(r' src ([0-9a-fA-F:.]+)', route)
+    if not match:
+        raise ValueError(f'{name} 缺少到 {target} 的路由')
+    return str(ipaddress.ip_address(match[1]))
+
+
+def change(args, cfg):
+    if configured_clients() is not None:
+        raise ValueError('已设置 AGH_CLIENTS，请编辑本地 .env 后重新运行 deploy 或重启控制器')
+    clients = cfg['clients']
+    previous_clients = clients.copy()
+    name = args.name
+    if not re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}', name):
+        raise ValueError('请使用有效的 SSH Host 别名')
+    previous, old_targets = addresses(clients)
+    if args.action == 'add':
+        target = args.target or cfg['address']
+        if not args.upstream and not args.wan_dns:
+            raise ValueError('请指定 --upstream 或 --wan-dns')
+        if args.target6 and not args.wan_dns:
+            raise ValueError('--target6 需要配合 --wan-dns')
+        if target in args.upstream:
+            raise ValueError('上游需独立于 AdGuard 地址')
+        hostname = remote(name, 'cat /proc/sys/kernel/hostname').strip()
+        source = route_source(name, target)
+        if not re.fullmatch('[a-zA-Z0-9_.-]+', hostname):
+            raise ValueError('路由器主机名无效')
+        client = dict(hostname=hostname, source=source, target=target, upstream=sorted(set(args.upstream)),
+                      protocol=args.protocol, enabled=True)
+        if args.wan_dns:
+            client['wan_dns'] = True
+        if args.target6:
+            client['target6'] = str(args.target6)
+            client['source6'] = route_source(name, client['target6'])
+        if clients.get(name) == client:
+            print(name, '已接入')
+            return
+        for alias, other in clients.items():
+            if alias != name and other['source'] == source:
+                raise ValueError(f'该路由器已通过 {alias} 接入')
+        clients[name] = client
+    elif name not in clients:
+        raise ValueError(f'未找到 {name}')
+    elif args.action == 'remove':
+        del clients[name]
+    else:
+        clients[name]['enabled'] = args.action == 'enable'
+    running = subprocess.run(['systemctl', '--user', 'is-active', '--quiet', SERVICE]).returncode == 0
+    systemctl('stop', SERVICE)
+    try:
+        if (previous, old_targets) != addresses(clients):
+            withdraw(previous_clients)
+            update_access(cfg, previous, old_targets, args)
+        else:
+            if args.action in ('add', 'enable'):
+                renew(name, clients[name], False)
+            save(CONFIG, json.dumps(cfg, indent=2) + '\n')
+        if args.action in ('remove', 'disable'):
+            try:
+                revoke(name, remove=args.action == 'remove')
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                print(f'{name} 远端撤销失败，等待原租约到期。{error}', file=sys.stderr)
+    finally:
+        if running:
+            systemctl('start', SERVICE)
+    print(name, args.action, '已保存')
+
+
+def ipv4(value):
+    return str(ipaddress.IPv4Address(value))
+
+
+def main():
+    os.umask(0o077)
+    runtime = f'/run/user/{os.getuid()}'
+    os.environ.setdefault('XDG_RUNTIME_DIR', runtime)
+    os.environ.setdefault('DBUS_SESSION_BUS_ADDRESS', f'unix:path={runtime}/bus')
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='action', required=True)
+    install = commands.add_parser('deploy', help='部署或重建，保留数据和客户端')
+    install.add_argument('--address', type=ipv4)
+    add = commands.add_parser('add', help='按 SSH 别名接入 OpenWrt')
+    add.add_argument('name')
+    add.add_argument('--target', type=ipv4, help='本机可达的 DNS 地址，默认使用管理地址')
+    add.add_argument('--upstream', type=ipv4, action='append', default=[])
+    add.add_argument('--wan-dns', action='store_true', help='跟踪 OpenWrt 的公网 WAN DNS，仅匹配 dnsmasq')
+    add.add_argument('--target6', type=ipaddress.IPv6Address, help='本机供 IPv6 WAN DNS 转发的地址')
+    add.add_argument('--protocol', choices=['tcp', 'udp', 'both'], default='tcp')
+    for action in ('remove', 'enable', 'disable'):
+        commands.add_parser(action).add_argument('name')
+    for action in ('status', 'run', 'pause', 'resume'):
+        commands.add_parser(action)
+    args = parser.parse_args()
+    DATA.mkdir(parents=True, exist_ok=True)
+    if args.action == 'run':
+        control(apply_env_clients(json.loads(CONFIG.read_text())))
+        return
+    with (DATA / 'lock').open('w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if args.action == 'deploy':
+            deploy(args)
+            return
+        cfg = json.loads(CONFIG.read_text())
+        cfg = apply_env_clients(cfg)
+        if args.action == 'status':
+            status(cfg)
+        elif args.action in ('pause', 'resume'):
+            systemctl('stop' if args.action == 'pause' else 'start', SERVICE)
+        else:
+            change(args, cfg)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        sys.exit(str(error))

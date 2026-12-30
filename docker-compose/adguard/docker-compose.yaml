@@ -1,16 +1,19 @@
 services:
   adguard:
-    image: adguard/adguardhome:${IMAGE_TAG:-latest}
-    restart: unless-stopped
+    image: docker.io/adguard/adguardhome:${IMAGE_TAG:-v1.0.3}
+    restart: always
     container_name: adguard
     volumes:
       - data:/opt/adguardhome/work
       - data:/opt/adguardhome/conf
-    network_mode: bridge
-    ports:
-      - "53:53/tcp"
-      - "53:53/udp"
-      - "3001:3000/tcp"
-    # network_mode: host
+    # network_mode: bridge
+    # ports:
+    #   - "1053:1053/tcp"
+    #   - "1053:1053/udp"
+    #   - "13001:13001/tcp"
+    network_mode: host
+    environment:
+      TZ: Asia/Shanghai
 volumes:
   data:
+    name: ${AGH_VOLUME:-adguard_data}

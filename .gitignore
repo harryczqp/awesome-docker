@@ -6,3 +6,4 @@
 
 # Local backups of original deployment values; never commit them.
 /docker-compose/**/.env.example
+!/docker-compose/adguard/.env.example
