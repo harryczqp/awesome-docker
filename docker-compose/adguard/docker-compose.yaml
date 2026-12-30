@@ -16,3 +16,4 @@ services:
       TZ: Asia/Shanghai
 volumes:
   data:
+    name: ${AGH_VOLUME:-adguard_data}

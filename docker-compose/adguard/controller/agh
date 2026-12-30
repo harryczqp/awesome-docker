@@ -13,18 +13,40 @@ import subprocess
 import sys
 import time
 
+HERE = Path(__file__).resolve().parent
 import yaml
 
+ENV_FILE = Path(os.environ.get('AGH_ENV_FILE', HERE.parent / '.env'))
+
+
+def load_env(path):
+    if not path.is_file():
+        return
+    for raw in path.read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith('#') or '=' not in line:
+            continue
+        key, value = line.split('=', 1)
+        key = key.strip()
+        value = value.strip()
+        if value[:1] in ('"', "'") and value[-1:] == value[:1]:
+            value = value[1:-1]
+        os.environ.setdefault(key, value)
+
+
+load_env(ENV_FILE)
 sys.dont_write_bytecode = True
 from lease import check, control, remote, renew, revoke, routes, status
 
-HERE = Path(__file__).resolve().parent
 DATA = Path.home() / '.local/share/agh-lease'
 CONFIG = DATA / 'clients.json'
 UNITS = Path.home() / '.config/systemd/user'
 SERVICE = 'agh-lease.service'
-VOLUME = 'adguard_data'
-DOH = ['https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']
+VOLUME = os.environ.get('AGH_VOLUME', 'adguard_data')
+DOH = [value.strip() for value in os.environ.get('AGH_UPSTREAM_DOH', '').split(',') if value.strip()]
+BOOTSTRAP_DOH = [value.strip() for value in os.environ.get('AGH_BOOTSTRAP_DOH', ','.join(DOH)).split(',') if value.strip()]
+DNS_PORT = int(os.environ.get('AGH_DNS_PORT', '1053'))
+HTTP_PORT = int(os.environ.get('AGH_HTTP_PORT', '13001'))
 HAGEZI = 'https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/'
 FILTERS = [
     {'id': 1, 'enabled': True, 'name': 'AdGuard DNS filter',
@@ -68,14 +90,74 @@ def write_conf(path, content):
     run('sudo', 'mv', temporary, path)
 
 
-def admin_hash():
+def admin_hash(password):
     lib = ctypes.CDLL('libcrypt.so.1')
     lib.crypt_gensalt.restype = lib.crypt.restype = ctypes.c_char_p
     salt = lib.crypt_gensalt(b'$2b$', 12, os.urandom(16), 16)
-    hashed = lib.crypt(b'admin', salt) if salt else None
+    hashed = lib.crypt(password.encode(), salt) if salt else None
     if not hashed or not hashed.startswith(b'$2b$'):
         raise ValueError('libcrypt 需要支持 bcrypt')
     return hashed.decode()
+
+
+def env_bool(value):
+    return value.strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def env_value(key, suffix, required=True):
+    value = os.environ.get(f'AGH_CLIENT_{key}_{suffix}', '').strip()
+    if required and not value:
+        raise ValueError(f'环境变量 AGH_CLIENT_{key}_{suffix} 不能为空')
+    return value
+
+
+def configured_clients():
+    names = [value.strip() for value in os.environ.get('AGH_CLIENTS', '').split(',') if value.strip()]
+    if not names:
+        return None
+    clients = {}
+    for name in names:
+        if not re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}', name):
+            raise ValueError(f'无效客户端名称 {name}')
+        key = name.upper().replace('-', '_').replace('.', '_')
+        hostname = env_value(key, 'HOSTNAME')
+        source = ipaddress.ip_address(env_value(key, 'SOURCE'))
+        target = ipaddress.ip_address(env_value(key, 'TARGET'))
+        if source.version != 4 or target.version != 4:
+            raise ValueError(f'{name} 的 SOURCE 和 TARGET 必须是 IPv4')
+        target6 = env_value(key, 'TARGET6', required=False)
+        source6 = env_value(key, 'SOURCE6', required=False)
+        if bool(target6) != bool(source6):
+            raise ValueError(f'{name} 必须同时设置 TARGET6 和 SOURCE6')
+        if target6:
+            target6 = str(ipaddress.IPv6Address(target6))
+            source6 = str(ipaddress.IPv6Address(source6))
+        upstream = [str(ipaddress.ip_address(value.strip())) for value in
+                    env_value(key, 'UPSTREAMS', required=False).split(',') if value.strip()]
+        wan_dns = env_bool(env_value(key, 'WAN_DNS', required=False))
+        if not upstream and not wan_dns:
+            raise ValueError(f'{name} 至少需要 UPSTREAMS 或 WAN_DNS')
+        protocol = env_value(key, 'PROTOCOL', required=False) or 'tcp'
+        if protocol not in ('tcp', 'udp', 'both'):
+            raise ValueError(f'{name} 的 PROTOCOL 必须是 tcp、udp 或 both')
+        client = dict(hostname=hostname, source=str(source), target=str(target), upstream=sorted(set(upstream)),
+                      protocol=protocol, enabled=env_bool(env_value(key, 'ENABLED', required=False) or 'true'))
+        if wan_dns:
+            client['wan_dns'] = True
+        if target6:
+            client['target6'] = target6
+            client['source6'] = source6
+        clients[name] = client
+    return clients
+
+
+def apply_env_clients(cfg):
+    clients = configured_clients()
+    if clients is None:
+        return cfg
+    cfg = dict(cfg)
+    cfg['clients'] = clients
+    return cfg
 
 
 def initialize(address):
@@ -85,21 +167,31 @@ def initialize(address):
     path = config_path()
     if subprocess.run(['sudo', 'test', '-s', path]).returncode == 0:
         if not CONFIG.exists():
-            raise ValueError(f'缺少客户端清单，请先恢复 {CONFIG}')
+            save(CONFIG, json.dumps({'address': address, 'clients': configured_clients() or {}}, indent=2) + '\n')
         return
     if CONFIG.exists() or subprocess.run(['sudo', 'test', '-e', path.parent / 'data']).returncode == 0:
         raise ValueError(f'检测到旧数据，请先恢复 {path}')
     if not address:
-        raise ValueError('首次部署请指定 --address 本机内网 IPv4')
+        raise ValueError('首次部署请设置 AGH_ADDRESS 或指定 --address')
+    admin_user = os.environ.get('AGH_ADMIN_USERNAME', 'admin')
+    admin_password = os.environ.get('AGH_ADMIN_PASSWORD', '')
+    if not admin_password:
+        raise ValueError('首次部署请设置 AGH_ADMIN_PASSWORD')
+    if not DOH or not BOOTSTRAP_DOH:
+        raise ValueError('首次部署请设置 AGH_UPSTREAM_DOH 和 AGH_BOOTSTRAP_DOH')
+    clients = configured_clients() or {}
+    sources, targets = addresses(clients)
+    bind_hosts = ['127.0.0.1', address] + sorted(targets)
+    allowed_clients = ['127.0.0.1', address] + sorted(sources | targets)
     initial = {
         'schema_version': 35,
-        'http': {'address': f'{address}:13001'},
-        'users': [{'name': 'admin', 'password': admin_hash()}],
+        'http': {'address': f'{address}:{HTTP_PORT}'},
+        'users': [{'name': admin_user, 'password': admin_hash(admin_password)}],
         'language': 'zh-cn',
         'dns': {
-            'bind_hosts': ['127.0.0.1', address], 'port': 1053,
-            'allowed_clients': ['127.0.0.1', address],
-            'upstream_dns': DOH, 'bootstrap_dns': DOH.copy(), 'fallback_dns': [],
+            'bind_hosts': bind_hosts, 'port': DNS_PORT,
+            'allowed_clients': allowed_clients,
+            'upstream_dns': DOH, 'bootstrap_dns': BOOTSTRAP_DOH, 'fallback_dns': [],
             'upstream_mode': 'load_balance', 'enable_dnssec': True,
             'edns_client_subnet': {'enabled': False},
             'cache_enabled': True, 'cache_size': 32 * 1024 * 1024,
@@ -112,7 +204,7 @@ def initialize(address):
         'querylog': {'interval': '168h', 'ignored': ['health.agh.home.arpa'], 'ignored_enabled': True},
         'dhcp': {'enabled': False},
     }
-    save(CONFIG, json.dumps({'address': address, 'clients': {}}, indent=2) + '\n')
+    save(CONFIG, json.dumps({'address': address, 'clients': clients}, indent=2) + '\n')
     try:
         write_conf(path, yaml.safe_dump(initial, sort_keys=False))
     except BaseException:
@@ -130,9 +222,12 @@ def deploy(args):
                                            '{{index .Config.Labels "io.podman.compose.project"}}'], text=True)
         if project.strip() != 'adguard':
             raise ValueError('已有其他项目占用容器名 adguard')
-    initialize(args.address)
-    cfg = json.loads(CONFIG.read_text())
-    if args.address and args.address != cfg['address']:
+    address = args.address or os.environ.get('AGH_ADDRESS')
+    initialize(address)
+    previous_cfg = json.loads(CONFIG.read_text())
+    cfg = previous_cfg
+    cfg = apply_env_clients(cfg)
+    if address and address != cfg['address']:
         raise ValueError('地址与已部署配置不符，请先核对 clients.json 和 AdGuardHome.yaml')
     if subprocess.run(['sudo', 'podman', 'image', 'exists', service['image']]).returncode:
         run('sudo', 'podman', 'pull', service['image'])
@@ -141,6 +236,11 @@ def deploy(args):
         if running:
             systemctl('stop', SERVICE)
         try:
+            previous_clients = previous_cfg['clients']
+            old_sources, old_targets = addresses(previous_clients)
+            if previous_clients != cfg['clients'] and addresses(previous_clients) != addresses(cfg['clients']):
+                withdraw(previous_clients)
+                update_access(cfg, old_sources, old_targets, argparse.Namespace(action='add', name=''))
             rebuild(cfg)
         finally:
             if running:
@@ -149,8 +249,9 @@ def deploy(args):
         compose('up', '-d')
     run('sudo', 'podman', 'container', 'exists', 'adguard')
     wait_for_dns(cfg['address'])
+    save(CONFIG, json.dumps(cfg, indent=2) + '\n')
     install_controller()
-    print(f"管理面板 http://{cfg['address']}:13001")
+    print(f"管理面板 http://{cfg['address']}:{HTTP_PORT}")
 
 
 def rebuild(cfg):
@@ -219,7 +320,7 @@ def update_access(cfg, previous, old_targets, args):
         write_conf(path, yaml.safe_dump(conf, sort_keys=False, allow_unicode=True))
         compose('start', 'adguard')
         wait_for_dns(cfg['address'])
-        if args.action == 'add':
+        if args.action == 'add' and args.name:
             client = cfg['clients'][args.name]
             renew(args.name, client, False)
         save(CONFIG, json.dumps(cfg, indent=2) + '\n')
@@ -244,6 +345,8 @@ def route_source(name, target):
 
 
 def change(args, cfg):
+    if configured_clients() is not None:
+        raise ValueError('已设置 AGH_CLIENTS，请编辑本地 .env 后重新运行 deploy 或重启控制器')
     clients = cfg['clients']
     previous_clients = clients.copy()
     name = args.name
@@ -330,7 +433,7 @@ def main():
     args = parser.parse_args()
     DATA.mkdir(parents=True, exist_ok=True)
     if args.action == 'run':
-        control(json.loads(CONFIG.read_text()))
+        control(apply_env_clients(json.loads(CONFIG.read_text())))
         return
     with (DATA / 'lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -338,6 +441,7 @@ def main():
             deploy(args)
             return
         cfg = json.loads(CONFIG.read_text())
+        cfg = apply_env_clients(cfg)
         if args.action == 'status':
             status(cfg)
         elif args.action in ('pause', 'resume'):

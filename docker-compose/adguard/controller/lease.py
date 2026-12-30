@@ -14,6 +14,7 @@ TTL = 20
 MARKER = 'health.agh.home.arpa'
 EXPECTED = '192.0.2.123'
 TABLE = 'agh_lease'
+DNS_PORT = int(os.environ.get('AGH_DNS_PORT', '1053'))
 
 
 def remote(name, script):
@@ -33,7 +34,7 @@ def remote(name, script):
 
 def check(address):
     def lookup(domain):
-        result = subprocess.run(['dig', '+short', '+tries=1', '+time=2', '-p', '1053',
+        result = subprocess.run(['dig', '+short', '+tries=1', '+time=2', '-p', str(DNS_PORT),
                                  '@' + address, domain, 'A'], capture_output=True, text=True, timeout=4)
         return result.stdout.splitlines() if result.returncode == 0 else []
     if EXPECTED not in lookup(MARKER):
@@ -78,13 +79,13 @@ then echo 'TCP DNS marker failed' >&2; exit 1; fi
 
 
 def endpoint(address):
-    return f'[{address}]:1053' if ':' in address else f'{address}:1053'
+    return f'[{address}]:{DNS_PORT}' if ':' in address else f'{address}:{DNS_PORT}'
 
 
 def probe(address, protocol):
     commands = []
     if protocol in ('tcp', 'both'):
-        commands.append(TCP_PROBE.replace('HOST', address).replace('PORT', '1053'))
+        commands.append(TCP_PROBE.replace('HOST', address).replace('PORT', str(DNS_PORT)))
     if protocol in ('udp', 'both'):
         commands.append(f"timeout 3 nslookup -type=A {MARKER} '{endpoint(address)}' | grep -Fq '{EXPECTED}' || exit 1")
     return '\n'.join(commands) + '\n'
