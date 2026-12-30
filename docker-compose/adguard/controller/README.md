@@ -4,7 +4,20 @@
 
 ## 配置
 
-env 中的 AGH_ADDRESS、AGH_VOLUME、端口、管理员账号、DoH 上游和 AGH_CLIENTS 控制部署。客户端使用一个逗号分隔的列表，每个名称对应一组 AGH_CLIENT_NAME_* 变量。每个客户端至少设置 SOURCE、TARGET、UPSTREAMS 或 WAN_DNS=true、PROTOCOL 和 ENABLED。双栈客户端同时设置 TARGET6 与 SOURCE6。
+env 中的 AGH_ADDRESS、AGH_VOLUME、端口、管理员账号、DoH 上游和 AGH_CLIENTS 控制部署。客户端使用一个逗号分隔的列表，每个名称对应一组 AGH_CLIENT_NAME_* 变量。每个客户端至少设置 SOURCE、TARGET、UPSTREAMS 或 WAN_DNS=true、PROTOCOL 和 ENABLED。双栈客户端同时设置 TARGET6 与 SOURCE6。UPSTREAMS 是显式降级 DNS，WAN_DNS=true 时还会动态合并路由器当前的 WAN DNS。
+
+最小客户端条目可以按下面的形式添加。NAME 只使用字母、数字、下划线、短横线或点，变量名中的短横线和点改成下划线并转为大写。
+
+    AGH_CLIENTS=router_a,router_b
+    AGH_CLIENT_ROUTER_A_HOSTNAME=router-a
+    AGH_CLIENT_ROUTER_A_SOURCE=192.0.2.20
+    AGH_CLIENT_ROUTER_A_TARGET=192.0.2.10
+    AGH_CLIENT_ROUTER_A_UPSTREAMS=223.5.5.5
+    AGH_CLIENT_ROUTER_A_PROTOCOL=both
+    AGH_CLIENT_ROUTER_A_WAN_DNS=false
+    AGH_CLIENT_ROUTER_A_ENABLED=true
+
+WAN DNS 客户端把 WAN_DNS 设为 true，脚本会每轮从路由器的运行时 WAN DNS 清单读取上游，并把 UPSTREAMS 作为显式降级 DNS 合并进去。模板文件 .env.example 包含完整的双客户端字段和双栈字段，可以直接复制后替换文档保留值。
 
 示例模板使用文档保留地址和域名，不能直接用于生产。AGH_ADMIN_PASSWORD 只存放在部署主机的 env 中。设置 AGH_CLIENTS 后，控制器以 env 的客户端列表为准。客户端增删或改动后重新运行 agh deploy，脚本会先撤销旧租约再更新配置。启用环境变量清单后，add、remove、enable 和 disable 命令会拒绝直接修改运行时清单。
 
@@ -12,14 +25,15 @@ env 中的 AGH_ADDRESS、AGH_VOLUME、端口、管理员账号、DoH 上游和 A
 
 宿主机需要 sudo、Podman、podman-compose、systemd 用户会话、Python 3、PyYAML、支持 bcrypt 的 libcrypt、dig 和 SSH。先准备本地配置：
 
-    cp env.example env
-    chmod 600 env
-     env
+    cp .env.example .env
+    chmod 600 .env
+    $EDITOR .env
 
 然后运行：
 
-    ./controller/agh deploy
-    ./controller/agh status
+    cd controller
+    ./agh deploy
+    ./agh status
 
 首次部署使用官方 AdGuard Home 镜像，默认版本为 v1.0.3。Compose 保留 data 命名卷并使用 host 网络。脚本重建容器时会撤销临时转发，完成后由控制器重新续约。管理地址、DNS 端口和卷名都来自 env。
 
